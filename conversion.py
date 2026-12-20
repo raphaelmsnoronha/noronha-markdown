@@ -16,10 +16,11 @@ from config import AppConfig, load_config
 from converters.common import ConversionCancelled, ConversionResult, ProgressFn, check_cancel
 from converters.processes import run_process
 from errors import friendly_error
-from file_detector import detect_file_type
+from file_detector import detect_file_type, output_stem
 from logger import setup_logger
 from plataforma import open_path
 from markdown_writer import write_unique_markdown
+from partes import dividir_saida
 from postprocess import document_front_matter, estimate_tokens, front_matter, mask_data
 from processo import gravar as write_events
 
@@ -47,8 +48,13 @@ def convert_text(
     config: AppConfig | None = None,
     progress: ProgressFn | None = None,
     cancel: threading.Event | None = None,
+    nivel: int = 0,
+    orcamento: object | None = None,
 ) -> Converted:
-    """Converte um arquivo e devolve o Markdown, sem gravar nada."""
+    """Converte um arquivo e devolve o Markdown, sem gravar nada.
+
+    `nivel` e `orcamento` são internos: contam o aninhamento e os limites de .zip/.rar/.p7s.
+    """
     config = config or load_config()
     logger = setup_logger()
 
@@ -68,7 +74,11 @@ def convert_text(
         if file_type == "pdf" and b"%PDF-" not in head:
             raise ValueError("O arquivo tem extensão .pdf, mas não é um PDF válido.")
         logger.info("Iniciando conversão: type=%s requested_mode=%s", file_type, conversion_mode)
-        result = _convert_source(source, file_type, conversion_mode, config, progress, cancel)
+        if file_type in {"p7s", "archive"}:
+            result = _convert_container(source, file_type, conversion_mode, config, progress, cancel,
+                                        nivel, orcamento)
+        else:
+            result = _convert_source(source, file_type, conversion_mode, config, progress, cancel)
     except ConversionCancelled:
         raise
     except Exception as exc:
@@ -97,6 +107,32 @@ def convert_text(
                      used_ocr=result.used_ocr, pages=result.pages,
                      tokens=estimate_tokens(markdown), masked=masked, warnings=result.warnings,
                      failed_pages=result.failed_pages)
+
+
+def _convert_container(
+    source: Path, file_type: str, conversion_mode: str, config: AppConfig,
+    progress: ProgressFn | None, cancel: threading.Event | None,
+    nivel: int, orcamento: object | None,
+) -> ConversionResult:
+    """.p7s e .zip/.rar: converte o que está dentro com as mesmas regras."""
+    from converters.archive_converter import Orcamento, convert_archive
+    from converters.p7s_converter import convert_p7s
+
+    orcamento = orcamento or Orcamento()
+    # O cabeçalho e o mascaramento são aplicados uma vez só, no arquivo de fora.
+    inner_config = replace(config, front_matter=False, mask_data=False)
+
+    def inner(path: Path) -> Converted:
+        mode = "auto"
+        if conversion_mode == "pdf_ocr" and path.suffix.lower() in {".pdf", ".p7s", ".zip", ".rar"}:
+            mode = "pdf_ocr"
+        return convert_text(path, mode, config=inner_config, progress=progress, cancel=cancel,
+                            nivel=nivel + 1, orcamento=orcamento)
+
+    if file_type == "p7s":
+        return convert_p7s(source, inner, nivel=nivel)
+    return convert_archive(source, inner, orcamento=orcamento, nivel=nivel,
+                           progress=progress, cancel=cancel)
 
 
 def _read_text_file(source: Path) -> str:
@@ -199,6 +235,10 @@ def _convert_source(
         return ConversionResult(markdown=_read_text_file(source), method="text")
     if file_type == "latex":
         return _convert_latex(source, cancel=cancel)
+    if file_type == "media":
+        from converters.media_converter import convert_media
+
+        return convert_media(source, config, progress=progress, cancel=cancel)
     raise ValueError(f"Formato não suportado: {source.suffix or source.name}")
 
 
@@ -220,6 +260,8 @@ def save_markdown(
         config = replace(config, overwrite=overwrite)
     output_path = write_unique_markdown(source, markdown, config, taken, cancel=cancel)
     setup_logger().info("Markdown gravado.")
+    check_cancel(cancel)
+    dividir_saida(output_path, markdown, config.limite_tokens_md)
     _extras(source, markdown, output_path, config)
     return output_path
 
@@ -259,6 +301,7 @@ def convert_file(
 
 def merge_documents(
     items: list[Converted], title: str, masked: bool, mask_names: dict[str, str] | None = None,
+    repeated: list[tuple[str, str]] | None = None,
 ) -> str:
     """Junta vários documentos em um só Markdown, com índice, na ordem recebida."""
     lines = []
@@ -270,13 +313,19 @@ def merge_documents(
         label = f"Documento {number} — {name}"
         lines.append(f"{number}. {name}")
         body = item.body
-        own_title = f"# {item.source.stem}"
+        own_title = f"# {output_stem(item.source)}"
         if masked:
             own_title = mask_data(own_title, mask_names)[0]
         if body.startswith(own_title + "\n") or body == own_title:
             body = body[len(own_title):].lstrip()
         sections.append(f"# {label}\n\n{body}")
-    content = f"# {title}\n\n## Índice\n\n" + "\n".join(lines) + "\n\n---\n\n" + "\n\n---\n\n".join(sections)
+    index = "\n".join(lines)
+    if repeated:
+        copies = "\n".join(f"- {copy} é cópia idêntica de {original}" for copy, original in repeated)
+        if masked:
+            copies = mask_data(copies, mask_names)[0]
+        index += f"\n\n## Cópias idênticas (incluídas uma vez só)\n\n{copies}"
+    content = f"# {title}\n\n## Índice\n\n" + index + "\n\n---\n\n" + "\n\n---\n\n".join(sections)
     from datetime import datetime
 
     header = front_matter(
@@ -294,7 +343,7 @@ def merge_documents(
 
 def _resolve_conversion_mode(source: Path, conversion_mode: str) -> str:
     detected = detect_file_type(source)
-    if conversion_mode == "auto":
+    if conversion_mode == "auto" or conversion_mode == "pdf_ocr" and detected in {"p7s", "archive"}:
         return detected
     if conversion_mode == "docx":
         if detected not in {"docx", "word_legacy"}:

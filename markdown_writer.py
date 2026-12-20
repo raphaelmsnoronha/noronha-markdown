@@ -9,6 +9,7 @@ from atomic_files import staged_text
 
 from config import AppConfig
 from converters.common import check_cancel
+from file_detector import output_stem
 
 
 def write_unique_markdown(
@@ -22,7 +23,8 @@ def write_unique_markdown(
 
     output_dir = Path(config.output_dir).expanduser() if config.output_dir else source.parent
     output_dir = output_dir.resolve()
-    candidate = output_dir / f"{source.stem}.md"
+    stem = output_stem(source)
+    candidate = output_dir / f"{stem}.md"
     used = taken if taken is not None else set()
 
     with staged_text(candidate, _normalized(content)) as temporary:
@@ -45,7 +47,7 @@ def write_unique_markdown(
                     used.add(candidate)
                     return candidate
             index += 1
-            candidate = output_dir / f"{source.stem} ({index}).md"
+            candidate = output_dir / f"{stem} ({index}).md"
 
 
 def _normalized(content: str) -> str:

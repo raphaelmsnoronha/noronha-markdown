@@ -49,6 +49,8 @@ class AppConfig:
     window_geometry: str = ""
     split_events: bool = True  # processo do eproc: uma peça por evento, com índice
     banco_pasta: str = ""  # pasta do banco de busca; vazio = não alimenta
+    limite_tokens_md: int = 150000  # acima disso o .md vira índice + partes; 0 = não divide
+    degravar_cmd: str = ""  # comando de degravação; vazio = "ferr degravar" ou faster_whisper
 
 
 def app_dir() -> Path:

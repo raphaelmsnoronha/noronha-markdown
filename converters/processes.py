@@ -19,11 +19,12 @@ def run_process(
     command: list[str], *, timeout: float, cancel: Event | None = None,
     env: dict[str, str] | None = None, stdout: int | BinaryIO = subprocess.DEVNULL,
     stderr: int | BinaryIO = subprocess.DEVNULL, on_wait: Callable[[float], None] | None = None,
+    cwd: str | None = None,
 ) -> int:
     """Executa sem pipes pendentes e aguarda o encerramento antes de retornar."""
     check_cancel(cancel)
     started = time.monotonic()
-    with _managed_process(command, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, env=env) as proc:
+    with _managed_process(command, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, env=env, cwd=cwd) as proc:
         while proc.poll() is None:
             check_cancel(cancel)
             elapsed = time.monotonic() - started

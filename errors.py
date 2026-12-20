@@ -23,6 +23,8 @@ def friendly_error(exc: Exception, source: Path) -> Exception:
         return RuntimeError("O arquivo está corrompido ou não é do tipo que a extensão indica.")
     if isinstance(exc, MemoryError):
         return RuntimeError("Faltou memória para converter este arquivo.")
+    if getattr(exc, "mensagem_pronta", False):
+        return exc
     message = str(exc)
     if type(exc) in (RuntimeError, ValueError, FileNotFoundError) and message and not _RAW.search(message):
         return exc

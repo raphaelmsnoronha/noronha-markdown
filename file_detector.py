@@ -11,10 +11,13 @@ MARKITDOWN_EXTENSIONS = {".pptx", ".epub", ".msg"}
 EMAIL_EXTENSIONS = {".eml"}
 TEXT_EXTENSIONS = {".txt", ".md"}
 LATEX_EXTENSIONS = {".tex"}
+SIGNED_EXTENSIONS = {".p7s"}
+ARCHIVE_EXTENSIONS = {".zip", ".rar"}
+MEDIA_EXTENSIONS = {".m4a", ".mp3", ".ogg", ".opus", ".wav", ".mp4"}
 SUPPORTED_EXTENSIONS = {
     ".docx", ".pdf", *IMAGE_EXTENSIONS, *HTML_EXTENSIONS, *EXCEL_EXTENSIONS,
     *LEGACY_WORD_EXTENSIONS, *MARKITDOWN_EXTENSIONS, *EMAIL_EXTENSIONS,
-    *TEXT_EXTENSIONS, *LATEX_EXTENSIONS,
+    *TEXT_EXTENSIONS, *LATEX_EXTENSIONS, *SIGNED_EXTENSIONS, *ARCHIVE_EXTENSIONS, *MEDIA_EXTENSIONS,
 }
 
 
@@ -42,7 +45,23 @@ def detect_file_type(path: Path) -> str:
         return "markdown"
     if suffix in LATEX_EXTENSIONS:
         return "latex"
+    if suffix in SIGNED_EXTENSIONS:
+        return "p7s"
+    if suffix in ARCHIVE_EXTENSIONS:
+        return "archive"
+    if suffix in MEDIA_EXTENSIONS:
+        return "media"
     return "unsupported"
+
+
+def output_stem(path: Path) -> str:
+    """Nome base do .md: "peticao.pdf.p7s" vira "peticao"."""
+    if path.suffix.lower() not in SIGNED_EXTENSIONS:
+        return path.stem
+    name = path.name
+    while Path(name).suffix.lower() in SIGNED_EXTENSIONS:
+        name = Path(name).stem
+    return Path(name).stem if Path(name).suffix.lower() in SUPPORTED_EXTENSIONS else name
 
 
 def is_supported(path: Path) -> bool:
@@ -64,6 +83,9 @@ DIALOG_FILETYPES = [
     ("HTML e páginas salvas", _pattern(HTML_EXTENSIONS)),
     ("Texto e Markdown", _pattern(TEXT_EXTENSIONS)),
     ("LaTeX", _pattern(LATEX_EXTENSIONS)),
+    ("Assinados (.p7s)", _pattern(SIGNED_EXTENSIONS)),
+    ("Compactados", _pattern(ARCHIVE_EXTENSIONS)),
+    ("Áudio e vídeo", _pattern(MEDIA_EXTENSIONS)),
     ("Todos os arquivos", "*.*"),
 ]
 
@@ -79,5 +101,8 @@ TYPE_LABELS = {
     "text": "Texto",
     "markdown": "Markdown",
     "latex": "LaTeX",
+    "p7s": "Assinado",
+    "archive": "Compactado",
+    "media": "Áudio/vídeo",
     "unsupported": "?",
 }

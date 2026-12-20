@@ -11,6 +11,7 @@ from conversion import convert_file, convert_text, save_markdown  # noqa: F401  
 from explorer_selection import get_selected_files
 from hotkey import register_hotkey, run_hotkey_listener, unhook_hotkeys, wait_for_hotkeys  # noqa: F401
 from logger import setup_logger
+from lote import repetidos
 from notifications import notify_error, notify_info, notify_success
 from plataforma import reveal_in_folder
 
@@ -43,27 +44,47 @@ def _convert_with_notifications(paths: list[Path], mode: str = "auto") -> int:
     total = len(paths)
     first = Path(paths[0]).name
     notify_info(f"{APP_NAME}: convertendo…", first if total == 1 else f"{total} arquivos, começando por {first}")
-    outputs: list[Path] = []
-    errors: list[str] = []
-    taken: set[Path] = set()  # saídas deste lote: não se sobrescrevem entre si
-    for path in paths:
-        try:
-            outputs.append(convert_file(path, mode, taken=taken))
-            print(f"Arquivo Markdown gerado: {outputs[-1]}")
-        except Exception as exc:
-            logger.exception("Falha ao converter arquivo")
-            errors.append(f"{Path(path).name}: {exc}")
-            print(f"Erro em {path.name}: {exc}", file=sys.stderr)
+    outputs, errors, copies = _convert_batch(paths, mode)
+    extra = f" {copies} cópia(s) idêntica(s) não repetida(s)." if copies else ""
     if outputs:
         _last_output[:] = [outputs[-1]]
     if errors:
         done = f"{len(outputs)} de {total} convertido(s). " if total > 1 else ""
-        notify_error("Falha ao converter", done + " | ".join(errors))
+        notify_error("Falha ao converter", done + " | ".join(errors) + extra)
     elif total == 1:
         notify_success("Markdown gerado", str(outputs[0]))
     else:
-        notify_success("Markdown gerado", f"{total} arquivos convertidos em {outputs[-1].parent}")
+        notify_success("Markdown gerado", f"{len(outputs)} arquivos convertidos em {outputs[-1].parent}.{extra}")
     return len(errors)
+
+
+def _convert_batch(paths: list, mode: str) -> tuple[list[Path], list[str], int]:
+    """Converte o lote, uma vez só por conteúdo. Devolve saídas, erros e número de cópias."""
+    logger = setup_logger()
+    outputs: list[Path] = []
+    errors: list[str] = []
+    done: dict[int, Path] = {}
+    taken: set[Path] = set()  # saídas deste lote: não se sobrescrevem entre si
+    copies = repetidos([Path(path) for path in paths])
+    for index, path in enumerate(paths):
+        name = Path(path).name
+        if index in copies:
+            original = Path(paths[copies[index]]).name
+            if copies[index] in done:
+                print(f"Cópia idêntica, não convertida: {name} = {original} ({done[copies[index]]})")
+            else:
+                errors.append(f"{name}: cópia idêntica de {original}, que não foi convertido")
+                print(f"Erro em {errors[-1]}", file=sys.stderr)
+            continue
+        try:
+            done[index] = convert_file(path, mode, taken=taken)
+            outputs.append(done[index])
+            print(f"Arquivo Markdown gerado: {outputs[-1]}")
+        except Exception as exc:
+            logger.exception("Falha ao converter arquivo")
+            errors.append(f"{name}: {exc}")
+            print(f"Erro em {name}: {exc}", file=sys.stderr)
+    return outputs, errors, len(copies)
 
 
 def _open_window() -> None:
@@ -110,7 +131,7 @@ def install_requirements() -> int:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="NoronhaMarkdown",
-        description=f"{APP_NAME}: converte Word, PDF, planilhas, e-mails, páginas e imagens em Markdown.",
+        description=f"{APP_NAME}: converte Word, PDF, planilhas, e-mails, páginas, imagens, .p7s, .zip e áudio em Markdown.",
     )
     parser.add_argument("file", nargs="*", help="Arquivo(s) para converter direto, sem abrir a janela.")
     parser.add_argument(
@@ -159,16 +180,7 @@ def main() -> int:
             run_gui(args.file)
             return 0
         if args.sem_aviso:
-            failures = 0
-            taken: set[Path] = set()
-            for item in args.file:
-                try:
-                    print(f"Arquivo Markdown gerado: {convert_file(item, args.mode, taken=taken)}")
-                except Exception as exc:
-                    failures += 1
-                    logger.exception("Falha ao converter arquivo")
-                    print(f"Erro em {Path(item).name}: {exc}", file=sys.stderr)
-            return 1 if failures else 0
+            return 1 if _convert_batch(args.file, args.mode)[1] else 0
         # Botão direito do Explorer e linha de comando: o EXE não tem console,
         # então o retorno é por notificação do Windows.
         return 1 if _convert_with_notifications([Path(item) for item in args.file], args.mode) else 0

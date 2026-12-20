@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 
+import hashlib
 import logging
 import os
 import re
@@ -20,6 +21,7 @@ from PIL import Image, ImageDraw
 
 from config import AppConfig
 from converters.common import ConversionCancelled, ConversionResult, ProgressFn, check_cancel, report
+from converters.conferencia import MARK, aviso_conferencia, marcar_numeros
 from converters.ocr import recognize_image, tessdata_env
 from converters.ocr_fix import fix_legal_ocr, legal_fix_warning
 from converters.processes import run_process
@@ -295,22 +297,29 @@ def _internal_ocr(
         return {}
     queue = iter(kinds.items())
     texts = {}
-    pending = {}
+    pending = {}  # leitura em andamento -> impressão digital da imagem
+    waiting = {}  # impressão digital -> páginas que esperam essa leitura
+    done_images = {}  # páginas idênticas (folha repetida, carimbo) são lidas uma vez só
     stop = threading.Event()
     workers = _workers(config)
     report(progress, f"OCR: página 0 de {len(kinds)}")  # marca o início do OCR (tempo estimado)
 
-    def read(image: Image.Image, above: list[str], below: list[str]) -> tuple[str, int]:
+    def place(index: int, above: list[str], below: list[str], result: tuple[str, int]) -> None:
+        text, changes = result
+        parts = ("\n".join(above), text.strip(), "\n".join(below))
+        texts[index] = ("\n\n".join(part for part in parts if part), changes)
+        report(progress, f"OCR: página {len(texts)} de {len(kinds)}")
+
+    def read(image: Image.Image) -> tuple[str, int]:
         with image:
             try:
-                text, changes = recognize_image(image, config, cancel=stop)
+                return recognize_image(image, config, cancel=stop)
             except ConversionCancelled:
                 raise
             except (RuntimeError, ValueError, OSError, Image.DecompressionBombError):
                 # Uma página ruim não derruba o documento; o texto digital dela é mantido.
                 logger.warning("Falha no OCR de uma página.", exc_info=True)
-                text, changes = _OCR_FAILED, 0
-        return "\n\n".join(part for part in ("\n".join(above), text.strip(), "\n".join(below)) if part), changes
+                return _OCR_FAILED, 0
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         try:
@@ -329,16 +338,26 @@ def _internal_ocr(
                         image.close()
                         texts[index] = ("\n\n".join(above + below) or _BLANK_PAGE, 0)
                     else:
-                        pending[pool.submit(read, image, above, below)] = index
+                        key = (image.size, hashlib.sha256(image.tobytes()).digest())
+                        if key in done_images:
+                            image.close()
+                            place(index, above, below, done_images[key])
+                        elif key in waiting:
+                            image.close()
+                            waiting[key].append((index, above, below))
+                        else:
+                            waiting[key] = [(index, above, below)]
+                            pending[pool.submit(read, image)] = key
                 if not pending:
                     break
                 done, _ = wait(pending, timeout=0.2, return_when=FIRST_COMPLETED)
                 check_cancel(cancel)
                 _remaining(deadline, config)
                 for future in done:
-                    index = pending.pop(future)
-                    texts[index] = future.result()
-                    report(progress, f"OCR: página {len(texts)} de {len(kinds)}")
+                    key = pending.pop(future)
+                    done_images[key] = future.result()
+                    for index, above, below in waiting.pop(key):
+                        place(index, above, below, done_images[key])
             check_cancel(cancel)
             _remaining(deadline, config)
         finally:
@@ -381,7 +400,7 @@ def _extract_pdf(
                                     raise ValueError("O OCRmyPDF mudou a quantidade de páginas.")
                                 for index in ocr:
                                     check_cancel(cancel)
-                                    extracted = ocred[index].get_text().strip()
+                                    extracted = marcar_numeros(ocred[index].get_text().strip())
                                     if config.ocr_legal_fix:
                                         extracted, fixes[index] = fix_legal_ocr(extracted)
                                     pages[index] = extracted
@@ -427,6 +446,9 @@ def _extract_pdf(
         count = sum(fixes.values())
         if count:
             warnings.append(legal_fix_warning(count))
+        marks = {index + 1: pages.get(index, "").count(MARK) for index in ocr}
+        if any(marks.values()):
+            warnings.append(aviso_conferencia(marks))
         normalized = [
             unicodedata.normalize("NFC", pages.get(index, "").translate(_LIGATURES))
             for index in classes

@@ -13,6 +13,16 @@ Aplicativo para Windows e macOS (Apple Silicon), em Python, que converte documen
 - PDF: `.pdf`
 - HTML e páginas salvas: `.html`, `.htm`, `.xhtml`, `.mhtml`, `.mht`
 - Imagens: `.png`, `.jpg`, `.jpeg`, `.webp`, `.tif`, `.tiff`, `.bmp`, `.gif`
+- Assinados: `.p7s` (CMS em DER, BER ou base64): converte o documento de dentro. **A assinatura não é verificada.**
+- Compactados: `.zip` e `.rar` (o `.rar` precisa do 7-Zip ou do UnRAR)
+- Áudio e vídeo: `.m4a`, `.mp3`, `.ogg`, `.opus`, `.wav`, `.mp4` (degravação opcional)
+
+## Assinados, compactados, cópias, arquivos grandes e áudio
+
+- **Compactados:** o conteúdo vira um só `.md`, com a lista do que entrou e do que ficou de fora. Há proteção contra caminhos maliciosos, arquivo armadilha (até 2.000 arquivos, 2 GB e taxa de compressão de 200 vezes) e aninhamento (até 3 níveis de `.zip`/`.rar`/`.p7s`).
+- **Cópias idênticas** (SHA-256, mesma extensão) no mesmo lote são convertidas uma vez e listadas.
+- **Arquivo muito grande:** acima de `limite_tokens_md` (padrão 150.000; `0` desliga), o `.md` vira um índice e o texto inteiro vai para a pasta `nome - partes`. "Copiar Markdown" copia o índice.
+- **Degravação:** usa `ferr degravar` se o `ferr` estiver no PATH; senão, o `faster-whisper`, se instalado (`pip install faster-whisper`; não vai no EXE). Para outro programa, informe `degravar_cmd`: ele recebe `ARQUIVO -o PASTA` (ou use `{arquivo}` e `{pasta}`) e deve gravar um `.txt` na pasta. Use caminhos absolutos para scripts. O resultado é automático: confira com o áudio.
 
 ## Instalação
 
@@ -119,6 +129,8 @@ Selecione um ou mais arquivos no Windows Explorer e aperte o atalho (padrão `Ct
   "clean_headers_footers": true,
   "mask_data": false,
   "mask_names": {},
+  "limite_tokens_md": 150000,
+  "degravar_cmd": "",
   "theme": "auto",
   "window_geometry": ""
 }
@@ -187,6 +199,14 @@ Para remover:
 - **Busca:** cada conversão alimenta um banco local, e a busca devolve só o trecho, com evento e página.
 - **Confiabilidade:** valores e datas que somem da página reprovam a extração; comentários do PDF vão para o texto; correções de perda de texto, sobrescrita e travamentos.
 - **Licença:** passa a ser AGPL-3.0, e os testes rodam a cada envio.
+
+## Versão 3.2 (20/12/2026)
+
+- **Arquivos assinados e compactados:** abre `.p7s` (sem verificar a assinatura), `.zip` e `.rar`, este último quando há 7-Zip ou unrar no computador.
+- **Áudio e vídeo:** são degravados quando há `ferr` ou `faster-whisper` instalado, e o texto sai marcado como degravação automática a conferir.
+- **Cópias e arquivos grandes:** cópias idênticas são convertidas uma vez só, e resultados acima de 150 mil tokens saem em índice e partes.
+- **Números do OCR:** CPF, CNPJ e Renavam com dígito inválido, chassi estranho e números lidos com pouca confiança ganham `[conferir]`, sem que o número seja alterado.
+- **OCR:** corrige a perda de letras na margem esquerda e ficou mais rápido, embora páginas digitalizadas de lado tenham ficado mais lentas.
 
 ## MacBook (Apple Silicon)
 

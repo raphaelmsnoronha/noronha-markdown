@@ -6,9 +6,11 @@ import logging
 import os
 import re
 import shutil
+import statistics
 import subprocess
 import tempfile
 import unicodedata
+from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Event
 
@@ -16,11 +18,31 @@ from PIL import Image, ImageFilter, ImageOps
 
 from config import AppConfig, app_dir, resource_path
 from converters.common import check_cancel
+from converters.conferencia import marcar_numeros
 from converters.ocr_fix import fix_legal_ocr, legal_fix_warning
 from converters.processes import run_process
 
 _OCR_TIMEOUT_SECONDS = 120
+_DOUBTFUL_CONF = 75  # número lido abaixo disso ganha "[conferir]"
 logger = logging.getLogger("markdown_converter")
+
+
+@dataclass(frozen=True)
+class _Word:
+    block: int
+    par: int
+    line: int
+    box: tuple[int, int, int, int]  # esquerda, topo, largura, altura
+    conf: float
+    text: str
+
+
+@dataclass(frozen=True)
+class _Reading:
+    """Uma passada do Tesseract: texto corrido e palavras com posição e confiança."""
+
+    text: str
+    words: tuple[_Word, ...]
 
 
 class _OcrTimeoutError(RuntimeError):
@@ -66,61 +88,76 @@ def recognize_image(
         with Image.open(image) as opened:
             return recognize_image(opened, config, cancel=cancel)
     command = str(_find_tesseract(config) or "tesseract")
-    env = {**os.environ, **tessdata_env(config)}
+    # Uma thread por processo: o texto é o mesmo e páginas em paralelo não disputam núcleos.
+    env = {**os.environ, "OMP_THREAD_LIMIT": os.environ.get("OMP_THREAD_LIMIT") or "1",
+           **tessdata_env(config)}
     dpi = image.info.get("dpi") or ()
     if "A" in image.getbands() or "transparency" in image.info:
         rgba = image.convert("RGBA")
         image = Image.alpha_composite(Image.new("RGBA", image.size, "white"), rgba).convert("RGB")
     elif image.mode not in ("L", "RGB"):
         image = image.convert("RGB")
-    rotation = _detect_rotation(image, command, env, config, cancel) if config.ocr_osd else 0
-    if rotation:
-        image = image.rotate(-rotation, expand=True, fillcolor="white")
-    if config.deskew:
-        image = deskew(image, cancel=cancel)
-    if config.ocr_preprocess:
-        image = _normalize_background(image)
+
+    def prepare(candidate: Image.Image) -> Image.Image:
+        if config.deskew:
+            candidate = deskew(candidate, cancel=cancel)
+        return _normalize_background(candidate) if config.ocr_preprocess else candidate
+
     with tempfile.TemporaryDirectory() as directory:
         source = Path(directory) / "imagem.png"
 
-        def recognize(candidate: Image.Image) -> str:
+        def run(candidate: Image.Image, psm: int) -> _Reading:
             check_cancel(cancel)
-            candidate.save(source, dpi=dpi)
-            text = _ocr(command, source, config.ocr_language, 3, env, cancel)
-            words = len(text.split())
-            if words < 200:
-                try:
-                    alt = _ocr(command, source, config.ocr_language, 6, env, cancel)
-                except RuntimeError as exc:
-                    if not _is_timeout_error(exc):
-                        raise
-                    logger.warning(
-                        "Tesseract estourou o tempo na tentativa alternativa (PSM 6); "
-                        "mantendo o resultado já obtido."
-                    )
-                else:
-                    if len(alt.split()) > words * 1.3:
-                        text = alt
-            return text
+            candidate.save(source, dpi=dpi, compress_level=1)  # sem perdas, só mais rápido
+            return _ocr(command, source, config.ocr_language, psm, env, cancel)
 
-        working_image = image
-        try:
-            text = recognize(working_image)
-        except RuntimeError as exc:
-            if not _is_timeout_error(exc):
-                raise
-            logger.warning(
-                "Tesseract estourou o tempo na primeira passada; "
-                "tentando novamente com a imagem reduzida a 60%."
-            )
-            working_image = _scale_image(image, 0.6)
-            text = recognize(working_image)
+        def first_pass(candidate: Image.Image) -> tuple[Image.Image, _Reading]:
+            try:
+                return candidate, run(candidate, 3)
+            except RuntimeError as exc:
+                if not _is_timeout_error(exc):
+                    raise
+                logger.warning(
+                    "Tesseract estourou o tempo na primeira passada; "
+                    "tentando novamente com a imagem reduzida a 60%."
+                )
+                candidate = _scale_image(candidate, 0.6)
+                return candidate, run(candidate, 3)
 
+        def second_pass(candidate: Image.Image, reading: _Reading) -> _Reading:
+            """PSM 6 recupera texto que a segmentação automática deixa para trás."""
+            words = len(reading.text.split())
+            if words >= 200 or (words >= 100 and _mean_conf(reading.words) >= 92):
+                return reading
+            try:
+                alt = run(candidate, 6)
+            except RuntimeError as exc:
+                if not _is_timeout_error(exc):
+                    raise
+                logger.warning(
+                    "Tesseract estourou o tempo na tentativa alternativa (PSM 6); "
+                    "mantendo o resultado já obtido."
+                )
+                return reading
+            return alt if len(alt.text.split()) > words * 1.3 else reading
+
+        working_image, reading = first_pass(prepare(image))
+        rotation = 0
+        # A detecção de orientação (~4 s) só roda quando a leitura não prova que a página está em pé.
+        if config.ocr_osd and not _clearly_upright(reading):
+            rotation = _detect_rotation(image, command, env, config, cancel)
+            if rotation:
+                working_image, reading = first_pass(
+                    prepare(image.rotate(-rotation, expand=True, fillcolor="white")))
+        reading = second_pass(working_image, reading)
+
+        text = reading.text
         if config.ocr_osd and not rotation and (_text_quality(text) < 0.5 or len(text.split()) < 15):
             gray = ImageOps.grayscale(working_image)
             if sum(gray.histogram()[:200]):
+                turned = working_image.transpose(Image.Transpose.ROTATE_180)
                 try:
-                    alt = recognize(working_image.transpose(Image.Transpose.ROTATE_180))
+                    alt = second_pass(turned, run(turned, 3))
                 except RuntimeError as exc:
                     if not _is_timeout_error(exc):
                         raise
@@ -129,14 +166,83 @@ def recognize_image(
                         "mantendo o resultado já obtido."
                     )
                 else:
-                    if _text_quality(alt) * len(alt.split()) > _text_quality(text) * len(text.split()):
-                        text = alt
+                    if _text_quality(alt.text) * len(alt.text.split()) > _text_quality(text) * len(text.split()):
+                        working_image, reading = turned, alt
+        reading = _repair_paragraphs(working_image, reading, run)
+    text = marcar_numeros(reading.text, [(word.text, word.conf) for word in reading.words], _DOUBTFUL_CONF)
     if not config.ocr_legal_fix:
         return text, 0
     text, changes = fix_legal_ocr(text)
     if changes:
         logger.info(legal_fix_warning(changes))
     return text, changes
+
+
+def _mean_conf(words: tuple[_Word, ...]) -> float:
+    size = sum(len(word.text) for word in words)
+    return sum(word.conf * len(word.text) for word in words) / size if size else 0.0
+
+
+def _clearly_upright(reading: _Reading) -> bool:
+    """Leitura boa em linhas horizontais: página de lado ou de ponta-cabeça não passa aqui."""
+    longer = [word for word in reading.words if len(word.text) >= 3]
+    if len(longer) < 30 or _mean_conf(reading.words) < 70:
+        return False
+    return sum(word.box[2] > word.box[3] for word in longer) >= 0.85 * len(longer)
+
+
+def _repair_paragraphs(image: Image.Image, reading: _Reading, run) -> _Reading:
+    """Relê sozinho o bloco de texto em que o Tesseract juntou linhas e comeu a margem esquerda.
+
+    Em foto com linhas de inclinação desigual, a segmentação da página inteira cola o começo
+    de duas linhas numa "palavra" alta e ilegível; o mesmo bloco recortado é lido certo.
+    """
+    blocks: dict[int, list[_Word]] = {}
+    for word in reading.words:
+        blocks.setdefault(word.block, []).append(word)
+    suspects = []
+    for key, words in blocks.items():
+        if not 8 <= len(words) <= 120 or statistics.median(word.conf for word in words) < 85:
+            continue
+        height = statistics.median(word.box[3] for word in words)
+        # O sintoma é na margem: duas ou mais "palavras" altas e ilegíveis no começo das linhas.
+        seen: dict[tuple[int, int], int] = {}
+        merged = 0
+        for word in words:
+            position = seen.get((word.par, word.line), 0)
+            seen[word.par, word.line] = position + 1
+            merged += position < 2 and word.conf < 50 and word.box[3] > 1.6 * height
+        if merged >= 2:
+            suspects.append(key)
+    if not suspects:
+        return reading
+
+    lines = reading.text.split("\n")
+    filled = [index for index, line in enumerate(lines) if line.strip()]
+    order = list(dict.fromkeys((word.block, word.par, word.line) for word in reading.words))
+    if len(filled) != len(order):
+        return reading
+    for key in reversed(suspects):  # de trás para frente os índices anteriores continuam válidos
+        words = blocks[key]
+        left = max(0, min(word.box[0] for word in words) - 12)
+        top = max(0, min(word.box[1] for word in words) - 8)
+        right = min(image.width, max(word.box[0] + word.box[2] for word in words) + 12)
+        bottom = min(image.height, max(word.box[1] + word.box[3] for word in words) + 8)
+        try:
+            alt = run(ImageOps.expand(image.crop((left, top, right, bottom)), border=30, fill="white"), 6)
+        except RuntimeError as exc:
+            if not _is_timeout_error(exc):
+                raise
+            continue
+        if len(alt.words) < len(words) or _mean_conf(alt.words) < _mean_conf(tuple(words)) + 5:
+            continue
+        positions = [index for index, line in enumerate(order) if line[0] == key]
+        lines[filled[positions[0]]:filled[positions[-1]] + 1] = [
+            line for line in alt.text.split("\n") if line.strip()]
+        first = next(index for index, word in enumerate(reading.words) if word.block == key)
+        moved = tuple(replace(word, block=key) for word in alt.words)
+        reading = replace(reading, words=reading.words[:first] + moved + reading.words[first + len(words):])
+    return replace(reading, text="\n".join(lines))
 
 
 def _detect_rotation(image, command, env, config, cancel) -> int:
@@ -195,18 +301,25 @@ def _normalize_background(image: Image.Image) -> Image.Image:
 
 def _ocr(
     command: str, source: Path, language: str, psm: int, env: dict[str, str], cancel: Event | None,
-) -> str:
-    args = [command, str(source), "stdout", "-l", language, "--oem", "1", "--psm", str(psm)]
+) -> _Reading:
+    base = source.with_name("leitura")
+    text_path, table_path = base.with_suffix(".txt"), base.with_suffix(".tsv")
+    text_path.unlink(missing_ok=True)
+    table_path.unlink(missing_ok=True)
+    # Texto e confiança por palavra saem da mesma execução (sem depender de arquivos em configs/).
+    args = [command, str(source), str(base), "-l", language, "--oem", "1", "--psm", str(psm),
+            "-c", "tessedit_create_txt=1", "-c", "tessedit_create_tsv=1"]
     try:
-        with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
-            code = run_process(args, env=env, stdout=output, stderr=errors,
+        with tempfile.TemporaryFile() as errors:
+            code = run_process(args, env=env, stderr=errors,
                                timeout=_OCR_TIMEOUT_SECONDS, cancel=cancel)
             if code:
                 errors.seek(0)
                 detail = errors.read().decode("utf-8", errors="replace").strip()
                 raise RuntimeError(f"Falha no OCR com Tesseract (código {code}): {detail}")
-            output.seek(0)
-            return output.read().decode("utf-8", errors="replace")
+        text = text_path.read_bytes().decode("utf-8", errors="replace")
+        table = table_path.read_bytes().decode("utf-8", errors="replace")
+        return _Reading(text, _parse_tsv(table))
     except FileNotFoundError as exc:
         raise RuntimeError(
             "Tesseract não encontrado. Instale o Tesseract OCR no Windows ou configure "
@@ -216,6 +329,16 @@ def _ocr(
         raise _OcrTimeoutError(
             f"O Tesseract passou do limite de {_OCR_TIMEOUT_SECONDS} segundos por tentativa."
         ) from exc
+
+
+def _parse_tsv(table: str) -> tuple[_Word, ...]:
+    words = []
+    for row in table.splitlines()[1:]:
+        cells = row.split("\t")
+        if len(cells) == 12 and cells[0] == "5" and cells[11].strip():
+            words.append(_Word(int(cells[2]), int(cells[3]), int(cells[4]),
+                               tuple(int(cell) for cell in cells[6:10]), float(cells[10]), cells[11].strip()))
+    return tuple(words)
 
 
 def deskew(image: Image.Image, limit: float = 6.0, step: float = 0.25, *, cancel: Event | None = None) -> Image.Image:
@@ -228,15 +351,20 @@ def deskew(image: Image.Image, limit: float = 6.0, step: float = 0.25, *, cancel
     scale = 1000 / max(gray.size)
     small = gray.resize((max(1, int(gray.width * scale)), max(1, int(gray.height * scale))))
     ink = small.point(lambda v: 255 if v < 140 else 0)
-    best_angle, best_score = 0.0, -1.0
-    angle = -limit
-    while angle <= limit + 1e-9:
-        check_cancel(cancel)
-        rows = np.asarray(ink.rotate(angle, fillcolor=0), dtype=np.float32).sum(axis=1)
-        score = float(np.var(rows))
-        if score > best_score:
-            best_angle, best_score = angle, score
-        angle += step
+    scores: dict[float, float] = {}
+
+    def score(angle: float) -> float:
+        if angle not in scores:
+            check_cancel(cancel)
+            rows = np.asarray(ink.rotate(angle, fillcolor=0), dtype=np.float32).sum(axis=1)
+            scores[angle] = float(np.var(rows))
+        return scores[angle]
+
+    # Primeiro de 1° em 1°; depois de 0,25° em volta dos dois melhores.
+    coarse = [-limit + index for index in range(int(2 * limit) + 1)]
+    best = sorted(coarse, key=score, reverse=True)[:2]
+    fine = [angle + step * offset for angle in best for offset in range(-3, 4)]
+    best_angle = max(sorted({*coarse, *(angle for angle in fine if -limit <= angle <= limit)}), key=score)
     if abs(best_angle) < 0.3:
         return image
     fill = "white" if image.mode in ("RGB", "L") else None

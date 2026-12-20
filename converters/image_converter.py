@@ -7,6 +7,7 @@ from PIL import Image, ImageOps
 
 from config import AppConfig
 from converters.common import ConversionResult, check_cancel
+from converters.conferencia import MARK, aviso_conferencia
 from converters.ocr import recognize_image
 from converters.ocr_fix import legal_fix_warning
 from postprocess import page_heading
@@ -32,7 +33,11 @@ def convert_image(path: Path, config: AppConfig, *, cancel: Event | None = None)
     if not any(pages):
         raise RuntimeError("OCR não retornou texto para a imagem.")
 
+    warnings = [legal_fix_warning(changes)] if changes else []
+    marks = {number if count > 1 else 0: value.count(MARK) for number, value in enumerate(pages, 1)}
+    if any(marks.values()):
+        warnings.append(aviso_conferencia(marks))
     markdown = f"# {path.stem}\n\n{text.strip()}\n"
     return ConversionResult(markdown=markdown, method="image-ocr", used_ocr=True,
                             pages=count if count > 1 else 0,
-                            warnings=(legal_fix_warning(changes),) if changes else ())
+                            warnings=tuple(warnings))

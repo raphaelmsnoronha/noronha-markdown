@@ -18,7 +18,9 @@ from converters.common import ConversionCancelled, check_cancel
 from eta import MIN_ELAPSED, file_units_done, format_duration, page_progress, remaining_seconds, work_units
 from file_detector import DIALOG_FILETYPES, TYPE_LABELS, detect_file_type, is_supported
 from logger import setup_logger
+from lote import repetidos
 from markdown_writer import validate_output_path, write_markdown
+from partes import dividir_saida
 from plataforma import MAC, mac_is_dark, open_path, reveal_in_folder
 from postprocess import estimate_tokens, format_tokens
 
@@ -127,6 +129,7 @@ class MainWindow:
         self.file_started_at = 0.0
         self.ocr_started_at = 0.0
         self.merged_tokens = 0
+        self.split_limit = 0
         self.last_output: Path | None = None
         self.closing = False
         self.dark = False
@@ -746,6 +749,7 @@ class MainWindow:
             load_config(), overwrite=self.overwrite_var.get(),
             clean_headers_footers=self.clean_var.get(), mask_data=self.mask_var.get(),
         )
+        self.split_limit = config.limite_tokens_md
         jobs = [(iid, self.items[iid].path) for iid in targets]
         inputs = tuple(path for _, path in jobs)
         force_ocr = self.force_ocr_var.get()
@@ -776,13 +780,32 @@ class MainWindow:
                     post(lambda i=iid, w=weight: self._set_unit(i, w))
 
             threading.Thread(target=scan_weights, daemon=True).start()
+            try:
+                copies = repetidos([path for _, path in jobs], cancel)
+            except ConversionCancelled:
+                copies = {}
+            done: dict[int, Path | None] = {}  # posição convertida -> .md (None no reunido)
+            repeated: list[tuple[str, str]] = []
             for number, (iid, path) in enumerate(jobs, 1):
                 if cancel.is_set():
                     cancelled = True
                     break
                 post(lambda i=iid, n=number, p=path: self._job_started(i, n, len(jobs), p))
+                if number - 1 in copies:
+                    original = copies[number - 1]
+                    name = jobs[original][1].name
+                    if original in done:
+                        repeated.append((path.name, name))
+                        post(lambda i=iid, n=name, o=done[original]: self._job_repeated(i, n, o))
+                    else:
+                        errors += 1
+                        post(lambda i=iid, n=name: self._job_failed(
+                            i, f"Cópia idêntica de {n}, que não foi convertido."))
+                    post(lambda i=iid: self._advance(i))
+                    continue
                 try:
-                    mode = "pdf_ocr" if force_ocr and path.suffix.lower() == ".pdf" else "auto"
+                    ocr_types = (".pdf", ".p7s", ".zip", ".rar")
+                    mode = "pdf_ocr" if force_ocr and path.suffix.lower() in ocr_types else "auto"
                     result = convert_text(
                         path, mode, config=config, cancel=cancel,
                         progress=lambda message: post(lambda m=message: self._job_detail(m)),
@@ -793,9 +816,11 @@ class MainWindow:
                             taken=taken, cancel=cancel,
                         )
                         outputs.append(output)
+                        done[number - 1] = output
                         post(lambda i=iid, r=result, o=output: self._job_done(i, r, o))
                     else:
                         converted.append((iid, result))
+                        done[number - 1] = None
                         post(lambda i=iid: self._job_prepared(i))
                 except ConversionCancelled:
                     cancelled = True
@@ -807,17 +832,21 @@ class MainWindow:
                     post(lambda i=iid, e=str(exc) or type(exc).__name__: self._job_failed(i, e))
                 post(lambda i=iid: self._advance(i))
 
-            if merged_path is not None and len(converted) == len(jobs):
+            if merged_path is not None and not cancelled and len(converted) + len(repeated) == len(jobs):
                 post(self._merging)
                 try:
                     check_cancel(cancel)
                     text = merge_documents(
                         [result for _, result in converted], merged_path.stem,
-                        config.mask_data, config.mask_names,
+                        config.mask_data, config.mask_names, repeated,
                     )
                     write_markdown(merged_path, text, inputs=inputs, cancel=cancel)
+                    dividir_saida(merged_path, text, config.limite_tokens_md)
                     outputs.append(merged_path)
                     post(lambda t=estimate_tokens(text): self._merge_done(converted, merged_path, t))
+                    for index in copies:
+                        iid, name = jobs[index][0], jobs[copies[index]][1].name
+                        post(lambda i=iid, n=name: self._job_repeated(i, n, merged_path))
                 except ConversionCancelled:
                     cancelled = True
                 except Exception as exc:
@@ -971,13 +1000,26 @@ class MainWindow:
         item.note = "Aguardando os demais documentos para gravar o reunido."
         self._update_row(iid)
 
+    def _job_repeated(self, iid: str, original: str, output: Path | None) -> None:
+        item = self.items.get(iid)
+        if not item:
+            return
+        if output is None:  # reunido: a situação final vem quando o arquivo for gravado
+            item.note = f"Cópia idêntica de {original}"
+        else:
+            item.status, item.error, item.output = "pronto", "", output
+            item.note = f"cópia idêntica de {original}, convertida uma vez"
+        self._update_row(iid)
+
     def _job_done(self, iid: str, result: Converted, output: Path) -> None:
         item = self.items.get(iid)
         if not item:
             return
         failed_pages = tuple(getattr(result, "failed_pages", ()) or ())
         warnings = tuple(getattr(result, "warnings", ()) or ())
-        incomplete = bool(failed_pages) or any("pdf com defeito" in warning.lower() for warning in warnings)
+        incomplete = bool(failed_pages) or any(
+            mark in warning.lower() for warning in warnings for mark in ("pdf com defeito", "não convertido")
+        )
         item.status = "incompleto" if incomplete else "pronto"
         item.error = ""
         item.output, item.tokens = output, result.tokens
@@ -994,6 +1036,8 @@ class MainWindow:
         if result.masked:
             notes.append(f"{result.masked} dado(s) mascarado(s)")
         notes.extend(warnings)
+        if self.split_limit and result.tokens > self.split_limit:
+            notes.append("dividido em índice e partes")
         item.note = ", ".join(notes)
         self.last_output = output
         self._update_row(iid)

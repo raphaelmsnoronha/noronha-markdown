@@ -10,7 +10,7 @@ if not exist "%EXE%" (
   exit /b 1
 )
 
-for %%E in (.docx .doc .rtf .odt .pptx .epub .msg .eml .pdf .xlsx .xlsm .xltx .xltm .xls .csv .tsv .html .htm .xhtml .mhtml .mht .png .jpg .jpeg .webp .tif .tiff .bmp .gif) do (
+for %%E in (.docx .doc .rtf .odt .pptx .epub .msg .eml .pdf .xlsx .xlsm .xltx .xltm .xls .csv .tsv .html .htm .xhtml .mhtml .mht .png .jpg .jpeg .webp .tif .tiff .bmp .gif .p7s .zip .rar .m4a .mp3 .ogg .opus .wav .mp4) do (
   rem Remove a entrada do nome antigo (Conversor Markdown) para não ficarem duas no menu.
   reg delete "HKCU\Software\Classes\SystemFileAssociations\%%E\shell\MarkdownConverter" /f >nul 2>nul
   reg delete "HKCU\Software\Classes\SystemFileAssociations\%%E\shell\MDNoronha" /f >nul 2>nul
