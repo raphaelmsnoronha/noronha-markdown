@@ -11,6 +11,7 @@ import re
 import subprocess
 import tempfile
 import threading
+import unicodedata
 import zipfile
 import zlib
 from collections.abc import Callable, Iterator
@@ -223,7 +224,8 @@ def _rar_members(source: Path, folder: Path, budget: Orcamento, skipped: list,
             path = Path(current) / file_name
             if path.is_symlink() or not path.resolve().is_relative_to(root):
                 continue
-            name = path.relative_to(extracted).as_posix()
+            # O 7z no macOS devolve acentos decompostos (NFD); o texto sai sempre em NFC.
+            name = unicodedata.normalize("NFC", path.relative_to(extracted).as_posix())
             if not _wanted(name):
                 continue
             budget.gastar(path.stat().st_size)
