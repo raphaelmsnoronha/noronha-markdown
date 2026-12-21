@@ -47,8 +47,11 @@ class Item:
     note: str = ""  # complemento da situação (ex.: "OCR")
 
 
-def run_gui(initial_files: Iterable[str | Path] | None = None) -> None:
+def run_gui(initial_files: Iterable[str | Path] | None = None, auto_start: bool = False) -> None:
     app = MainWindow(initial_files)
+    if auto_start and initial_files:
+        # Botão direito do Explorer: já abre convertendo, com a barra de progresso à vista.
+        app.window.after(400, app.start)
     app.window.mainloop()
 
 

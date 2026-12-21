@@ -181,9 +181,11 @@ def main() -> int:
             return 0
         if args.sem_aviso:
             return 1 if _convert_batch(args.file, args.mode)[1] else 0
-        # Botão direito do Explorer e linha de comando: o EXE não tem console,
-        # então o retorno é por notificação do Windows.
-        return 1 if _convert_with_notifications([Path(item) for item in args.file], args.mode) else 0
+        # Botão direito do Explorer: abre a janela já convertendo, para acompanhar o progresso.
+        from gui import run_gui
+
+        run_gui(args.file, auto_start=True)
+        return 0
     except KeyboardInterrupt:
         logger.info("Aplicativo encerrado pelo usuário.")
         return 0
