@@ -208,6 +208,11 @@ Para remover:
 - **Números do OCR:** CPF, CNPJ e Renavam com dígito inválido, chassi estranho e números lidos com pouca confiança ganham `[conferir]`, sem que o número seja alterado.
 - **OCR:** corrige a perda de letras na margem esquerda e ficou mais rápido, embora páginas digitalizadas de lado tenham ficado mais lentas.
 
+## Versão 3.4 (24/12/2026)
+
+- **PDFs grandes mais rápidos:** a partir de 60 páginas de texto, a leitura usa até 6 processos, com o mesmo resultado. Num PDF de 1.063 páginas, num computador de 8 núcleos, a conversão caiu de 37 para 20 minutos.
+- **Proteção:** se os processos ficarem 3 minutos sem concluir nenhum bloco, o programa volta à leitura uma página de cada vez.
+
 ## Versão 3.3 (24/12/2026)
 
 - **Digitalizações ruins:** página granulada, que antes não gerava texto, agora é filtrada e lida; página torta é endireitada até 10°.
