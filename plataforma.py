@@ -25,7 +25,8 @@ def user_data_dir(app_dir: Path) -> Path:
 
 def open_path(path: Path) -> None:
     if MAC:
-        subprocess.Popen(["open", str(path)])
+        if subprocess.run(["open", str(path)], capture_output=True).returncode:
+            subprocess.Popen(["open", "-t", str(path)])  # sem programa associado: editor de texto
     else:
         os.startfile(path)  # type: ignore[attr-defined]
 

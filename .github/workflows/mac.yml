@@ -43,6 +43,11 @@ jobs:
             --exclude-module torch --exclude-module scipy --exclude-module pandas \
             --exclude-module matplotlib --exclude-module IPython \
             app.py
+      - name: Declarar os documentos que o app abre
+        run: |
+          app=dist/NoronhaMarkdown.app
+          plutil -insert CFBundleDocumentTypes -json '[{"CFBundleTypeName":"Documentos","CFBundleTypeRole":"Viewer","LSHandlerRank":"Alternate","LSItemContentTypes":["public.data","public.folder"]}]' "$app/Contents/Info.plist"
+          codesign --force --deep -s - "$app"
       - name: Conferir o app montado (documento fictício escaneado)
         run: |
           python - <<'PY'

@@ -68,7 +68,7 @@ def _new_folder(output: Path) -> Path:
             number += 1
 
 
-def dividir_saida(output: Path, content: str, limite_tokens: int, nome: str = "") -> int:
+def dividir_saida(output: Path, content: str, limite_tokens: int, nome: str | None = None) -> int:
     """Se `content` passar do limite, grava as partes e troca `output` pelo índice.
 
     `nome` troca o nome do arquivo no índice e nas partes (dados mascarados).
@@ -79,7 +79,9 @@ def dividir_saida(output: Path, content: str, limite_tokens: int, nome: str = ""
         return 0
     try:
         parts = cortar(content, max(1, int(limite_tokens * 3.5)))
-        stem = nome or output.stem
+        stem = output.stem
+        if nome is not None:  # apelido do usuário: não pode virar caminho, nem voltar ao nome real
+            stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", nome).strip(" .")[:100] or "documento"
         folder = _new_folder(output.with_name(f"{stem}{output.suffix}"))
         rows = []
         for number, part in enumerate(parts, 1):

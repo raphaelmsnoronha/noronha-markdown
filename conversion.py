@@ -74,7 +74,7 @@ def convert_text(
         if file_type == "pdf" and b"%PDF-" not in head:
             raise ValueError("O arquivo tem extensão .pdf, mas não é um PDF válido.")
         # Office com senha não é um ZIP, e sim um contêiner OLE com o fluxo "EncryptedPackage".
-        if source.suffix.lower() in {".docx", ".xlsx", ".xlsm", ".pptx"} and head.startswith(b"\xd0\xcf\x11\xe0"):
+        if source.suffix.lower() in {".docx", ".xlsx", ".xlsm", ".xltx", ".xltm", ".pptx"} and head.startswith(b"\xd0\xcf\x11\xe0"):
             if "EncryptedPackage".encode("utf-16-le") in source.read_bytes():
                 raise ValueError("O arquivo está protegido por senha. Salve uma cópia sem senha e tente de novo.")
         logger.info("Iniciando conversão: type=%s requested_mode=%s", file_type, conversion_mode)
@@ -270,7 +270,7 @@ def save_markdown(
     output_path = write_unique_markdown(source, markdown, config, taken, cancel=cancel)
     setup_logger().info("Markdown gravado.")
     check_cancel(cancel)
-    rotulo = mask_data(output_path.stem, config.mask_names)[0] if config.mask_data else ""
+    rotulo = mask_data(output_path.stem, config.mask_names)[0] if config.mask_data else None
     dividir_saida(output_path, markdown, config.limite_tokens_md, rotulo)
     _extras(source, markdown, output_path, config)
     return output_path

@@ -132,7 +132,7 @@ def _convert_xls_workbook(path: Path) -> str:
                     if cell.ctype == xlrd.XL_CELL_DATE:
                         try:
                             value = xlrd.xldate_as_datetime(value, workbook.datemode)
-                        except xlrd.xldate.XLDateError:
+                        except (xlrd.xldate.XLDateError, OverflowError, ValueError):
                             pass  # fica o número gravado
                     elif cell.ctype == xlrd.XL_CELL_ERROR:
                         value = xlrd.error_text_from_code.get(value, "#ERRO")

@@ -38,7 +38,7 @@ _POSIX_PATH_RE = re.compile(
     r"(?:(?<=^)|(?<=[\s\"'=(\[:]))/(?:[^\s/\"'<>|\r\n]+/)+[^\s\"'<>|\r\n]*"
 )
 # Pastas do Mac costumam ter espaço no nome: some com o resto da linha.
-_MAC_PATH_RE = re.compile(r"/(?:Users|Volumes|private|var|tmp|home)/[^\r\n\"'<>|]*")
+_MAC_PATH_RE = re.compile(r"/(?:Users|Volumes|private|var|tmp|home)/[^\r\n\"<>|]*")
 _QUOTED_DOC_RE = re.compile(
     rf"(['\"])(?:(?!\1)[^\r\n\\/:*?<>|])+?\.({_EXT_PATTERN})\1",
     re.IGNORECASE,
