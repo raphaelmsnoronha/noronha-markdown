@@ -61,6 +61,20 @@ def _classify(page: fitz.Page, config: AppConfig) -> str:
     return "texto"
 
 
+def _unread_image(page: fitz.Page) -> bool:
+    """Imagem que ocupa boa parte de uma página digital e não tem texto em cima (comprovante, print)."""
+    try:
+        rect = page.rect * page.derotation_matrix
+        words = [fitz.Rect(word[:4]) for word in page.get_text("words")]
+        for info in page.get_image_info():
+            box = fitz.Rect(info["bbox"]) & rect
+            if abs(box) >= 0.2 * abs(rect) and sum(box.contains((w.tl + w.br) / 2) for w in words) < 3:
+                return True
+    except (RuntimeError, ValueError):
+        pass
+    return False
+
+
 def _classify_pages(
     document: fitz.Document, config: AppConfig, force_ocr: bool, cancel: threading.Event | None = None,
 ) -> dict[int, str]:
@@ -390,6 +404,10 @@ def _extract_pdf(
         ocr = {index: kind for index, kind in classes.items() if kind not in {"texto", "branca"}}
         digital = [index for index, kind in classes.items() if kind == "texto"]
         mixed = sum(kind == "mista" for kind in ocr.values())
+        unread = [index + 1 for index, kind in classes.items() if kind == "texto" and _unread_image(document[index])]
+        if unread:
+            shown = ", ".join(map(str, unread[:20])) + (" e outras" if len(unread) > 20 else "")
+            warnings.append(f"Imagem não lida na(s) página(s) {shown}; se tiver texto, use Forçar OCR")
         report(progress, f"Lendo {document.page_count} página(s)…")
         pages = _markdown_pages(document, config, digital, warnings, cancel, progress)
         deadline = time.monotonic() + config.ocr_timeout_min * 60 if config.ocr_timeout_min else None
@@ -486,7 +504,10 @@ def _pje_starts(path: Path, cancel: threading.Event | None) -> dict[int, str]:
         for index, page in enumerate(document):
             check_cancel(cancel)
             area = pymupdf.Rect(0, page.rect.height * 0.85, page.rect.width, page.rect.height)
-            footer = page.get_text(clip=area)
+            try:
+                footer = page.get_text(clip=area)
+            except (RuntimeError, ValueError):
+                continue
             found = _PJE_FOOTER.findall(footer)
             if not found or found[-1] == current:
                 continue

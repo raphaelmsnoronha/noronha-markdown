@@ -21,6 +21,7 @@ from logger import setup_logger
 from lote import repetidos
 from markdown_writer import validate_output_path, write_markdown
 from partes import dividir_saida
+from postprocess import mask_data
 from plataforma import MAC, mac_is_dark, open_path, reveal_in_folder
 from postprocess import estimate_tokens, format_tokens
 
@@ -92,6 +93,20 @@ def _system_is_dark() -> bool:
 def _on_screen(geometry: str) -> bool:
     """Evita reabrir a janela em um monitor que não está mais ligado."""
     width, _, x, y = (int(value) for value in re.findall(r"-?\d+", geometry.replace("+-", "+-")))
+    if MAC:
+        try:
+            from AppKit import NSScreen
+
+            screens = NSScreen.screens()
+            base = screens[0].frame().size.height
+            frames = [screen.frame() for screen in screens]
+        except Exception:
+            return True
+        return any(
+            x + width > f.origin.x + 100 and x < f.origin.x + f.size.width - 100
+            and base - f.origin.y - f.size.height <= y < base - f.origin.y - 100
+            for f in frames
+        )
     try:
         metric = ctypes.windll.user32.GetSystemMetrics
         left, top, total_w, total_h = metric(76), metric(77), metric(78), metric(79)
@@ -157,6 +172,10 @@ class MainWindow:
         self._refresh_hint()
         self.window.protocol("WM_DELETE_WINDOW", self._on_close)
         self.window.after(80, self._pump_events)
+        if MAC:
+            self.window.createcommand("::tk::mac::Quit", self._on_close)
+            self.window.createcommand("::tk::mac::OpenDocument", lambda *paths: self.add_paths(paths))
+            self._mac_menu()
 
         problem = config_error()
         if problem:
@@ -169,7 +188,23 @@ class MainWindow:
     def _px(self, value: int) -> int:
         return int(value * self.scale)
 
+    def _mac_menu(self) -> None:
+        """Sem isto a barra do topo mostra o menu do console do Tcl."""
+        bar = Menu(self.window)
+        files = Menu(bar, tearoff=False)
+        for label, key, action in (("Adicionar arquivos…", "o", self._choose_files),
+                                   ("Colar arquivos", "v", self._paste_files),
+                                   ("Fechar", "w", self._on_close)):
+            files.add_command(label=label, accelerator=f"Command-{key.upper()}", command=action)
+            if key != "v":  # ⌘V já tem atalho próprio
+                self.window.bind(f"<Command-{key}>", lambda event, run=action: run())
+        bar.add_cascade(label="Arquivo", menu=files)
+        bar.add_cascade(label="Janela", menu=Menu(bar, name="window", tearoff=False))
+        self.window.configure(menu=bar)
+
     def _set_window_icon(self) -> None:
+        if MAC:  # o ícone vem do .app; um .ico aqui vira ícone genérico na barra de título
+            return
         icon_path = resource_path("resources", "icon.ico")
         if not icon_path.exists():
             icon_path = Path(__file__).resolve().parent / "resources" / "icon.ico"
@@ -204,6 +239,17 @@ class MainWindow:
             self._configure_tags()
 
     def _dark_titlebar(self) -> None:
+        if MAC:
+            look = "darkaqua" if self.dark else "aqua"
+            # Tk 8.6 usa o primeiro comando; o Tk 9 trocou pelo segundo.
+            for command in (("::tk::unsupported::MacWindowStyle", "appearance", ".", look),
+                            ("wm", "attributes", ".", "-appearance", look)):
+                try:
+                    self.window.tk.call(*command)
+                    break
+                except Exception:
+                    continue
+            return
         try:
             self.window.update_idletasks()
             hwnd = ctypes.windll.user32.GetParent(self.window.winfo_id())
@@ -306,6 +352,9 @@ class MainWindow:
             self.tree.bind("<Command-a>", lambda event: self.tree.selection_set(self.tree.get_children()))
             self.tree.bind("<Button-2>", self._show_menu)
             self.tree.bind("<BackSpace>", lambda event: self._remove_selected())
+            self.tree.bind("<Option-Up>", lambda event: self._move(-1))
+            self.tree.bind("<Option-Down>", lambda event: self._move(1))
+            self.tree.bind("<Control-Button-1>", lambda event: (self._show_menu(event), "break")[1])
 
         self.menu = Menu(self.window, tearoff=False)
         self.menu.add_command(label="Abrir o Markdown", command=self._open_selected)
@@ -314,10 +363,10 @@ class MainWindow:
         self.menu.add_command(label="Copiar a mensagem de erro", command=self._copy_error)
         self.menu.add_separator()
         self.menu.add_command(label="Converter de novo", command=self._requeue_selected)
-        self.menu.add_command(label="Mover para cima  (Alt+↑)", command=lambda: self._move(-1))
-        self.menu.add_command(label="Mover para baixo  (Alt+↓)", command=lambda: self._move(1))
+        self.menu.add_command(label=f"Mover para cima  ({'⌥' if MAC else 'Alt+'}↑)", command=lambda: self._move(-1))
+        self.menu.add_command(label=f"Mover para baixo  ({'⌥' if MAC else 'Alt+'}↓)", command=lambda: self._move(1))
         self.menu.add_separator()
-        self.menu.add_command(label="Remover da lista  (Delete)", command=self._remove_selected)
+        self.menu.add_command(label=f"Remover da lista  ({'⌫' if MAC else 'Delete'})", command=self._remove_selected)
 
         # Linha 2: destino
         destination = ttk.Frame(root)
@@ -459,18 +508,28 @@ class MainWindow:
     def _paste_files(self) -> None:
         """Ctrl+V: arquivos copiados no Explorer (ou um caminho copiado como texto)."""
         paths: list[str] = []
-        try:
-            import win32clipboard
-            import win32con
-
-            win32clipboard.OpenClipboard()
+        if MAC:  # o texto da área de transferência só traz os nomes, sem a pasta
             try:
-                if win32clipboard.IsClipboardFormatAvailable(win32con.CF_HDROP):
-                    paths = list(win32clipboard.GetClipboardData(win32con.CF_HDROP))
-            finally:
-                win32clipboard.CloseClipboard()
-        except Exception:
-            paths = []
+                from AppKit import NSURL, NSPasteboard, NSPasteboardURLReadingFileURLsOnlyKey
+
+                urls = NSPasteboard.generalPasteboard().readObjectsForClasses_options_(
+                    [NSURL], {NSPasteboardURLReadingFileURLsOnlyKey: True}) or []
+                paths = [str(url.path()) for url in urls]
+            except Exception:
+                paths = []
+        else:
+            try:
+                import win32clipboard
+                import win32con
+
+                win32clipboard.OpenClipboard()
+                try:
+                    if win32clipboard.IsClipboardFormatAvailable(win32con.CF_HDROP):
+                        paths = list(win32clipboard.GetClipboardData(win32con.CF_HDROP))
+                finally:
+                    win32clipboard.CloseClipboard()
+            except Exception:
+                paths = []
         if not paths:
             try:
                 text = self.window.clipboard_get()
@@ -637,7 +696,7 @@ class MainWindow:
         if item.status == "erro":
             messagebox.showerror(
                 "Erro na conversão",
-                f"{item.path.name}\n\n{item.error}\n\nOs detalhes ficam em logs\\app.log.",
+                f"{item.path.name}\n\n{item.error}\n\nOs detalhes ficam no app.log, na pasta logs do programa.",
             )
         else:
             self._open_selected()
@@ -659,8 +718,8 @@ class MainWindow:
         if self.destination_mode.get() == "origem":
             if self._persist_setting("output_dir", ""):
                 self.status_var.set(
-                    "Cada Markdown será salvo ao lado do arquivo original "
-                    "(vale também para o atalho Ctrl+Alt+M e o botão direito)."
+                    "Cada Markdown será salvo ao lado do arquivo original"
+                    + ("." if MAC else " (vale também para o atalho Ctrl+Alt+M e o botão direito).")
                 )
         elif self.destination_dir:
             self._persist_setting("output_dir", self.destination_dir)
@@ -678,6 +737,7 @@ class MainWindow:
             self.destination_mode.set("pasta")
             if self._persist_setting("output_dir", self.destination_dir):
                 self.status_var.set(
+                    "Destino salvo." if MAC else
                     "Destino salvo. Vale também para o atalho Ctrl+Alt+M e para o botão direito do Explorer."
                 )
         elif not self.destination_dir:
@@ -768,7 +828,8 @@ class MainWindow:
         def worker() -> None:
             converted: list[tuple[str, Converted]] = []
             outputs: list[Path] = []
-            taken: set[Path] = set()  # saídas deste lote: não se sobrescrevem entre si
+            # saídas do lote não se sobrescrevem, nem apagam um .md que também é entrada
+            taken = {path.resolve() for path in inputs if path.suffix.lower() == ".md"}
             errors = 0
             cancelled = False
             stop_weights = threading.Event()
@@ -844,7 +905,8 @@ class MainWindow:
                         config.mask_data, config.mask_names, repeated,
                     )
                     write_markdown(merged_path, text, inputs=inputs, cancel=cancel)
-                    dividir_saida(merged_path, text, config.limite_tokens_md)
+                    rotulo = mask_data(merged_path.stem, config.mask_names)[0] if config.mask_data else None
+                    dividir_saida(merged_path, text, config.limite_tokens_md, rotulo)
                     outputs.append(merged_path)
                     post(lambda t=estimate_tokens(text): self._merge_done(converted, merged_path, t))
                     for index in copies:
@@ -1092,7 +1154,7 @@ class MainWindow:
         if errors or error_count:
             summary += (
                 " Veja a coluna Situação (duplo clique mostra a mensagem; "
-                "detalhes em logs\\app.log)."
+                "detalhes no app.log, na pasta logs do programa)."
             )
         self.status_var.set(summary)
         if not cancelled:
@@ -1169,7 +1231,7 @@ class MainWindow:
         self._to_clipboard(text)
         message = (
             f"Markdown copiado: {len(outputs)} arquivo(s), {format_tokens(estimate_tokens(text))} tokens. "
-            "Cole na IA com Ctrl+V."
+            f"Cole na IA com {'⌘V' if MAC else 'Ctrl+V'}."
         )
         if len(text) > CLIPBOARD_WARN_CHARS:
             message += " O texto é muito grande; se a IA recusar, anexe o arquivo .md."

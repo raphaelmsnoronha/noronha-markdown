@@ -78,7 +78,8 @@ def buscar(pasta: Path, termos: str, limite: int = 8) -> list[dict]:
 def pasta_configurada() -> str:
     """Lê a pasta do banco no config.json do programa instalado."""
     here = Path(__file__).resolve().parent
-    for config in (here / "dist" / "config.json", here / "config.json"):
+    mac = Path.home() / "Library" / "Application Support" / "NoronhaMarkdown" / "config.json"
+    for config in (here / "dist" / "config.json", here / "config.json", mac):
         try:
             folder = json.loads(config.read_text(encoding="utf-8")).get("banco_pasta", "")
         except (OSError, ValueError):

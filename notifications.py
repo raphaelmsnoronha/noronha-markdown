@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import subprocess
+
 from config import APP_NAME
+from plataforma import MAC
 
 
 def notify_info(title: str, message: str) -> None:
@@ -17,6 +20,11 @@ def notify_error(title: str, message: str) -> None:
 
 def _notify(title: str, message: str) -> None:
     try:
+        if MAC:
+            subprocess.Popen(["osascript", "-e", "on run a", "-e",
+                              "display notification (item 2 of a) with title (item 1 of a)",
+                              "-e", "end run", title[:60], message[:250]])
+            return
         from plyer import notification
 
         # O balão do Windows corta textos longos: título até 64 e mensagem até 256 caracteres.

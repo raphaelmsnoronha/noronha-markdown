@@ -68,9 +68,10 @@ def _new_folder(output: Path) -> Path:
             number += 1
 
 
-def dividir_saida(output: Path, content: str, limite_tokens: int) -> int:
+def dividir_saida(output: Path, content: str, limite_tokens: int, nome: str | None = None) -> int:
     """Se `content` passar do limite, grava as partes e troca `output` pelo índice.
 
+    `nome` troca o nome do arquivo no índice e nas partes (dados mascarados).
     Devolve o número de partes (0 = não dividiu). Se algo falhar, o .md inteiro continua lá.
     """
     content = content.strip() + "\n"
@@ -78,18 +79,21 @@ def dividir_saida(output: Path, content: str, limite_tokens: int) -> int:
         return 0
     try:
         parts = cortar(content, max(1, int(limite_tokens * 3.5)))
-        folder = _new_folder(output)
+        stem = output.stem
+        if nome is not None:  # apelido do usuário: não pode virar caminho, nem voltar ao nome real
+            stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", nome).strip(" .")[:100] or "documento"
+        folder = _new_folder(output.with_name(f"{stem}{output.suffix}"))
         rows = []
         for number, part in enumerate(parts, 1):
             name = f"parte {number:03d}.md"
-            header = f"<!-- Parte {number} de {len(parts)} de {output.name} -->\n\n"
+            header = f"<!-- Parte {number} de {len(parts)} de {stem}{output.suffix} -->\n\n"
             (folder / name).write_text(header + part, encoding="utf-8")
             rows.append(f"| [{name}](<{folder.name}/{name}>) | {format_tokens(estimate_tokens(part))} "
                         f"| {_describe(part)} |")
         front = re.match(r"---\n.*?\n---\n", content, re.S)
         index = "\n".join([
             *([front[0]] if front else []),
-            f"# {output.stem} — índice", "",
+            f"# {stem} — índice", "",
             f"Documento grande ({format_tokens(estimate_tokens(content))} tokens), dividido em "
             f"{len(parts)} partes na pasta \"{folder.name}\". Leia só as partes necessárias.", "",
             "| Arquivo | Tokens | Conteúdo |", "|---|---|---|", *rows,

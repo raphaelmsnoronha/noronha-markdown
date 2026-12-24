@@ -64,7 +64,8 @@ def _convert_batch(paths: list, mode: str) -> tuple[list[Path], list[str], int]:
     outputs: list[Path] = []
     errors: list[str] = []
     done: dict[int, Path] = {}
-    taken: set[Path] = set()  # saídas deste lote: não se sobrescrevem entre si
+    # saídas deste lote não se sobrescrevem entre si, nem apagam um .md que também é entrada
+    taken = {Path(path).resolve() for path in paths if Path(path).suffix.lower() == ".md"}
     copies = repetidos([Path(path) for path in paths])
     for index, path in enumerate(paths):
         name = Path(path).name
@@ -167,11 +168,17 @@ def main() -> int:
     args = parse_args()
 
     if args.install_deps:
+        if getattr(sys, "frozen", False):
+            print("O aplicativo pronto já traz as dependências.", file=sys.stderr)
+            return 2
         return install_requirements()
 
     logger = setup_logger()
     try:
         if args.background:
+            if sys.platform == "darwin":
+                print("O modo em segundo plano (atalho global) existe só no Windows.", file=sys.stderr)
+                return 2
             run_background()
             return 0
         if args.gui or not args.file:
