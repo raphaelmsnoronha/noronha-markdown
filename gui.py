@@ -634,7 +634,7 @@ class MainWindow:
         if item.status == "erro":
             messagebox.showerror(
                 "Erro na conversão",
-                f"{item.path.name}\n\n{item.error}\n\nOs detalhes ficam em logs\\app.log.",
+                f"{item.path.name}\n\n{item.error}\n\nOs detalhes ficam no app.log, na pasta logs do programa.",
             )
         else:
             self._open_selected()

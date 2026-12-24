@@ -119,7 +119,8 @@ def _sniff(content: bytes) -> str:
             if any(name.startswith(prefix) for name in names):
                 return suffix
         return ".zip"
-    for magic, suffix in ((b"\x89PNG", ".png"), (b"\xff\xd8\xff", ".jpg"), (b"{\\rtf", ".rtf"),
+    for magic, suffix in ((b"\x89PNG", ".png"), (b"\xff\xd8\xff", ".jpg"), (b"II*\x00", ".tif"),
+                          (b"MM\x00*", ".tif"), (b"GIF8", ".gif"), (b"BM", ".bmp"), (b"{\\rtf", ".rtf"),
                           (b"Rar!", ".rar"), (b"\xd0\xcf\x11\xe0", ".doc"), (b"0\x80", ".p7s"), (b"0\x82", ".p7s")):
         if head.startswith(magic):
             return suffix

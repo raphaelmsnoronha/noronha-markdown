@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -40,6 +41,7 @@ def numero_processo(markdown: str) -> str:
 
 def dividir(markdown: str) -> list[Peca]:
     """Uma peça por página separadora. Nenhum texto some: o que vem antes vira "Capa e início"."""
+    markdown = unicodedata.normalize("NFC", markdown)  # marcadores com acento decomposto
     marks = list(_PAGE.finditer(markdown))
     pieces: list[Peca] = []
     current = Peca(0, "Capa e início", "", 1, 0, markdown[:marks[0].start()] if marks else markdown)

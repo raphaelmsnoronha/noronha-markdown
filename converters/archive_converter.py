@@ -6,6 +6,7 @@ conferido antes de extrair, e há limite de quantidade, tamanho, compressão e a
 from __future__ import annotations
 
 import hashlib
+import lzma
 import os
 import re
 import subprocess
@@ -77,7 +78,11 @@ def _wanted(name: str) -> bool:
 
 
 def _zip_name(info: zipfile.ZipInfo) -> str:
-    """Nomes sem a marca de UTF-8 vêm de programas antigos, em geral cp850 no Brasil."""
+    return unicodedata.normalize("NFC", _raw_zip_name(info))
+
+
+def _raw_zip_name(info: zipfile.ZipInfo) -> str:
+    """Sempre em NFC (o Finder compacta em NFD). Nomes sem a marca de UTF-8 vêm de programas antigos, em geral cp850 no Brasil."""
     if info.flag_bits & 0x800:
         return info.filename
     try:
@@ -121,7 +126,8 @@ def _zip_members(source: Path, folder: Path, budget: Orcamento, skipped: list,
                         budget.conferir_taxa(written, info.compress_size)
                         budget.gastar(len(block))
                         destination.write(block)
-            except (zipfile.BadZipFile, zlib.error, NotImplementedError, EOFError, OSError):
+            except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, NotImplementedError,
+                    EOFError, OSError):
                 skipped.append((name, "corrompido ou com compressão não suportada"))
                 continue
             yield name, target
@@ -212,7 +218,7 @@ def _rar_members(source: Path, folder: Path, budget: Orcamento, skipped: list,
         if size > budget.total:
             budget.gastar(size)
 
-    command = ([exe, "x", "-y", "-p-", f"-o{extracted}", "--", str(source)] if kind == "7z"
+    command = ([exe, "x", "-y", "-aou", "-p-", f"-o{extracted}", "--", str(source)] if kind == "7z"
                else [exe, "x", "-y", "-p-", "-inul", "--", str(source), str(extracted) + os.sep])
     code = _run(command, listing, cancel, watch)
     if code != 0:

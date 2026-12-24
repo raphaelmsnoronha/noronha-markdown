@@ -167,11 +167,17 @@ def main() -> int:
     args = parse_args()
 
     if args.install_deps:
+        if getattr(sys, "frozen", False):
+            print("O aplicativo pronto já traz as dependências.", file=sys.stderr)
+            return 2
         return install_requirements()
 
     logger = setup_logger()
     try:
         if args.background:
+            if sys.platform == "darwin":
+                print("O modo em segundo plano (atalho global) existe só no Windows.", file=sys.stderr)
+                return 2
             run_background()
             return 0
         if args.gui or not args.file:

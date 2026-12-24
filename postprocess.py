@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import Counter, defaultdict
 from datetime import datetime
 
@@ -163,7 +164,7 @@ def mask_data(text: str, names: dict[str, str] | None = None) -> tuple[str, int]
     Não encontra nomes sozinho, nem RG, endereço ou documento sem pontuação: o
     resultado precisa de conferência antes de sair do escritório.
     """
-    originals = sorted((name.strip(), alias) for name, alias in (names or {}).items() if name.strip())
+    originals = sorted((unicodedata.normalize("NFC", name.strip()), alias) for name, alias in (names or {}).items() if name.strip())
     originals.sort(key=lambda item: -len(item[0]))
     aliases = {f"NOME{i}": alias for i, (_, alias) in enumerate(originals)}
     pattern = _DATA_PATTERN
@@ -193,6 +194,8 @@ def mask_data(text: str, names: dict[str, str] | None = None) -> tuple[str, int]
         return pattern.sub(replace, segment)
 
     total = 0
+    if aliases:  # acentos decompostos (nomes de arquivo do Mac, alguns PDFs) não casariam
+        text = unicodedata.normalize("NFC", text)
     parts = re.split(f"({CNJ_PATTERN.pattern})", text)
     return "".join(part if index % 2 else mask_segment(part) for index, part in enumerate(parts)), total
 
@@ -200,6 +203,7 @@ def mask_data(text: str, names: dict[str, str] | None = None) -> tuple[str, int]
 # ---------------------------------------------------------------- cabeçalho YAML
 
 def _yaml_text(value: str) -> str:
+    value = " ".join(value.splitlines())  # nome de arquivo no Mac pode ter quebra de linha
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 

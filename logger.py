@@ -37,6 +37,8 @@ _UNC_PATH_RE = re.compile(
 _POSIX_PATH_RE = re.compile(
     r"(?:(?<=^)|(?<=[\s\"'=(\[:]))/(?:[^\s/\"'<>|\r\n]+/)+[^\s\"'<>|\r\n]*"
 )
+# Pastas do Mac costumam ter espaço no nome: some com o resto da linha.
+_MAC_PATH_RE = re.compile(r"/(?:Users|Volumes|private|var|tmp|home)/[^\r\n\"'<>|]*")
 _QUOTED_DOC_RE = re.compile(
     rf"(['\"])(?:(?!\1)[^\r\n\\/:*?<>|])+?\.({_EXT_PATTERN})\1",
     re.IGNORECASE,
@@ -61,6 +63,7 @@ def _sanitize_text(text: str) -> str:
     text = _QUOTED_POSIX_PATH_RE.sub(r"\1[caminho]\1", text)
     text = _WIN_PATH_RE.sub("[caminho]", text)
     text = _UNC_PATH_RE.sub("[caminho]", text)
+    text = _MAC_PATH_RE.sub("[caminho]", text)
     text = _POSIX_PATH_RE.sub("[caminho]", text)
     text = _QUOTED_DOC_RE.sub(r"\1[documento]\1", text)
     text = _LABELED_DOC_RE.sub("[documento]", text)

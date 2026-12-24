@@ -130,7 +130,14 @@ def _convert_xls_workbook(path: Path) -> str:
                 for cell in sheet.row(row_index):
                     value = cell.value
                     if cell.ctype == xlrd.XL_CELL_DATE:
-                        value = xlrd.xldate_as_datetime(value, workbook.datemode)
+                        try:
+                            value = xlrd.xldate_as_datetime(value, workbook.datemode)
+                        except xlrd.xldate.XLDateError:
+                            pass  # fica o número gravado
+                    elif cell.ctype == xlrd.XL_CELL_ERROR:
+                        value = xlrd.error_text_from_code.get(value, "#ERRO")
+                    elif cell.ctype == xlrd.XL_CELL_BOOLEAN:
+                        value = bool(value)
                     row.append(_cell_to_text(value))
                 rows.append(row)
             if rows := _trim_table(rows):
@@ -162,6 +169,8 @@ def sniff_csv_delimiter(text: str) -> str:
 
 
 def _decode_text(data: bytes) -> str:
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):  # "Texto Unicode" do Excel
+        return data.decode("utf-16", errors="replace")
     for encoding in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
         try:
             return data.decode(encoding)

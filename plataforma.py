@@ -9,8 +9,9 @@ from pathlib import Path
 MAC = sys.platform == "darwin"
 
 if MAC:
-    # App aberto pelo Finder não herda o PATH do Terminal (Homebrew: pandoc, soffice...).
-    os.environ["PATH"] = os.pathsep.join([os.environ.get("PATH", ""), "/opt/homebrew/bin", "/usr/local/bin"])
+    # App aberto pelo Finder não herda o PATH do Terminal (Homebrew: pandoc, soffice...; ~/bin: ferr).
+    os.environ["PATH"] = os.pathsep.join([os.environ.get("PATH", ""), "/opt/homebrew/bin", "/usr/local/bin",
+                                          str(Path.home() / "bin"), str(Path.home() / ".local" / "bin")])
 
 
 def user_data_dir(app_dir: Path) -> Path:
