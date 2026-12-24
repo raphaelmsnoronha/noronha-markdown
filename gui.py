@@ -237,11 +237,15 @@ class MainWindow:
 
     def _dark_titlebar(self) -> None:
         if MAC:
-            try:
-                self.window.tk.call("::tk::unsupported::MacWindowStyle", "appearance", ".",
-                                    "darkaqua" if self.dark else "aqua")
-            except Exception:
-                pass
+            look = "darkaqua" if self.dark else "aqua"
+            # Tk 8.6 usa o primeiro comando; o Tk 9 trocou pelo segundo.
+            for command in (("::tk::unsupported::MacWindowStyle", "appearance", ".", look),
+                            ("wm", "attributes", ".", "-appearance", look)):
+                try:
+                    self.window.tk.call(*command)
+                    break
+                except Exception:
+                    continue
             return
         try:
             self.window.update_idletasks()
@@ -510,18 +514,19 @@ class MainWindow:
                 paths = [str(url.path()) for url in urls]
             except Exception:
                 paths = []
-        try:
-            import win32clipboard
-            import win32con
-
-            win32clipboard.OpenClipboard()
+        else:
             try:
-                if win32clipboard.IsClipboardFormatAvailable(win32con.CF_HDROP):
-                    paths = list(win32clipboard.GetClipboardData(win32con.CF_HDROP))
-            finally:
-                win32clipboard.CloseClipboard()
-        except Exception:
-            paths = []
+                import win32clipboard
+                import win32con
+
+                win32clipboard.OpenClipboard()
+                try:
+                    if win32clipboard.IsClipboardFormatAvailable(win32con.CF_HDROP):
+                        paths = list(win32clipboard.GetClipboardData(win32con.CF_HDROP))
+                finally:
+                    win32clipboard.CloseClipboard()
+            except Exception:
+                paths = []
         if not paths:
             try:
                 text = self.window.clipboard_get()
