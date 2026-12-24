@@ -47,6 +47,12 @@ jobs:
         run: |
           app=dist/NoronhaMarkdown.app
           plutil -insert CFBundleDocumentTypes -json '[{"CFBundleTypeName":"Documentos","CFBundleTypeRole":"Viewer","LSHandlerRank":"Alternate","LSItemContentTypes":["public.data","public.folder"]}]' "$app/Contents/Info.plist"
+          # versão (arquivo VERSION) e janelas do sistema (abrir, salvar) em português
+          plutil -replace CFBundleShortVersionString -string "$(cat VERSION)" "$app/Contents/Info.plist"
+          plutil -replace CFBundleVersion -string "$(cat VERSION)" "$app/Contents/Info.plist"
+          plutil -replace CFBundleDevelopmentRegion -string pt_BR "$app/Contents/Info.plist"
+          plutil -replace CFBundleLocalizations -json '["pt_BR"]' "$app/Contents/Info.plist"
+          mkdir -p "$app/Contents/Resources/pt_BR.lproj"
           codesign --force --deep -s - "$app"
       - name: Conferir o app montado (documento fictício escaneado)
         run: |

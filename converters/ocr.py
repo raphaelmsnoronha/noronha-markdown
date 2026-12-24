@@ -81,17 +81,31 @@ def image_to_text(image: Image.Image | Path, config: AppConfig, *, cancel: Event
 
 
 def _denoise(image: Image.Image) -> Image.Image:
-    """Digitalização granulada: sem limpar o grão, o Tesseract não devolve palavra nenhuma.
+    """Digitalização granulada: sem limpar o grão, o Tesseract devolve lixo ou nada.
 
-    Só age quando mais de um quarto dos pontos destoa dos vizinhos; página normal fica abaixo de 1%.
+    Grão fechado (mais de um quarto dos pontos destoa dos vizinhos) leva filtro de mediana.
+    Grão esparso (pontos soltos) é apagado sem tocar nos traços, para não comer vírgulas.
+    Página limpa tem menos de 0,03% de pontos soltos e fica como está.
     """
     gray = ImageOps.grayscale(image)
     smooth = gray.filter(ImageFilter.MedianFilter(3))
     histogram = ImageChops.difference(gray, smooth).histogram()
-    if sum(histogram[12:]) <= 0.25 * sum(histogram):
+    if sum(histogram[12:]) > 0.25 * sum(histogram):
+        logger.info("Página granulada: ruído filtrado antes do OCR.")
+        return smooth.point(lambda value: max(0, min(255, round((value - 76) * 255 / 128))))
+    dark = gray.point(lambda value: 255 if value < 150 else 0)
+    # Ponto solto: escuro, com quase todos os 25 vizinhos claros.
+    lone = ImageChops.multiply(
+        dark, gray.filter(ImageFilter.RankFilter(5, 8)).point(lambda value: 255 if value > 200 else 0))
+    if lone.histogram()[255] <= 0.001 * gray.width * gray.height:
         return image
-    logger.info("Página granulada: ruído filtrado antes do OCR.")
-    return smooth.point(lambda value: max(0, min(255, round((value - 76) * 255 / 128))))
+    logger.info("Página com pontos soltos: apagados antes do OCR.")
+    # Fica o que é denso o bastante para ser traço, mais o que se liga a ele.
+    kept = ImageChops.multiply(
+        dark, gray.filter(ImageFilter.RankFilter(5, 7)).point(lambda value: 255 if value < 150 else 0))
+    for _ in range(3):
+        kept = ImageChops.multiply(dark, kept.filter(ImageFilter.MaxFilter(3)))
+    return Image.composite(gray, Image.new("L", gray.size, 255), kept.filter(ImageFilter.MaxFilter(3)))
 
 
 def recognize_image(
@@ -155,7 +169,9 @@ def recognize_image(
                     "mantendo o resultado já obtido."
                 )
                 return reading
-            return alt if len(alt.text.split()) > words * 1.3 else reading
+            # Mais palavras com confiança bem menor é lixo de grão, não texto recuperado.
+            recovered = len(alt.text.split()) > words * 1.3
+            return alt if recovered and _mean_conf(alt.words) >= _mean_conf(reading.words) - 5 else reading
 
         working_image, reading = first_pass(prepare(image))
         rotation = 0
