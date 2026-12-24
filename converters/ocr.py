@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Event
 
-from PIL import Image, ImageFilter, ImageOps
+from PIL import Image, ImageChops, ImageFilter, ImageOps
 
 from config import AppConfig, app_dir, resource_path
 from converters.common import check_cancel
@@ -80,6 +80,20 @@ def image_to_text(image: Image.Image | Path, config: AppConfig, *, cancel: Event
     return recognize_image(image, config, cancel=cancel)[0]
 
 
+def _denoise(image: Image.Image) -> Image.Image:
+    """Digitalização granulada: sem limpar o grão, o Tesseract não devolve palavra nenhuma.
+
+    Só age quando mais de um quarto dos pontos destoa dos vizinhos; página normal fica abaixo de 1%.
+    """
+    gray = ImageOps.grayscale(image)
+    smooth = gray.filter(ImageFilter.MedianFilter(3))
+    histogram = ImageChops.difference(gray, smooth).histogram()
+    if sum(histogram[12:]) <= 0.25 * sum(histogram):
+        return image
+    logger.info("Página granulada: ruído filtrado antes do OCR.")
+    return smooth.point(lambda value: max(0, min(255, round((value - 76) * 255 / 128))))
+
+
 def recognize_image(
     image: Image.Image | Path, config: AppConfig, *, cancel: Event | None = None,
 ) -> tuple[str, int]:
@@ -99,6 +113,8 @@ def recognize_image(
         image = image.convert("RGB")
 
     def prepare(candidate: Image.Image) -> Image.Image:
+        if config.ocr_preprocess:
+            candidate = _denoise(candidate)
         if config.deskew:
             candidate = deskew(candidate, cancel=cancel)
         return _normalize_background(candidate) if config.ocr_preprocess else candidate
@@ -341,8 +357,8 @@ def _parse_tsv(table: str) -> tuple[_Word, ...]:
     return tuple(words)
 
 
-def deskew(image: Image.Image, limit: float = 6.0, step: float = 0.25, *, cancel: Event | None = None) -> Image.Image:
-    """Endireita página inclinada (até ±6°) pelo perfil de linhas de texto."""
+def deskew(image: Image.Image, limit: float = 10.0, step: float = 0.25, *, cancel: Event | None = None) -> Image.Image:
+    """Endireita página inclinada (até ±10°) pelo perfil de linhas de texto."""
     try:
         import numpy as np
     except ImportError:

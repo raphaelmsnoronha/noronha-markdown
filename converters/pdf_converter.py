@@ -227,6 +227,13 @@ def _markdown_pages(
             kept = total - sum((raw_numbers[index] - _numbers(text)).values())
             return min(words, 1.0 if not total or kept >= 0.98 * total else kept / total * 0.9)
 
+        # O extrator às vezes troca letras pelo símbolo U+FFFD que o texto simples lê certo.
+        broken = [index for index in indexes if pages[index].count("\ufffd") > raw[index].count("\ufffd")]
+        for index in broken:
+            pages[index] = raw[index]
+        if broken:
+            warnings.append(f"{len(broken)} página(s): usado o texto simples (letras quebradas no extrator)")
+
         if not layout:
             # O extrator às vezes descarta trechos (ou a página inteira); aí vale o texto simples.
             lost = [index for index in indexes
@@ -245,7 +252,7 @@ def _markdown_pages(
         for index in indexes:
             # Uma tabela curta pode concentrar quase todo o conteúdo útil da página.
             minimum_words = 8 if re.search(r"^\|(?: *---+ *\|)+", pages[index], re.M) else 20
-            if len(raw_words[index]) + len(raw_numbers[index]) >= minimum_words and recall(index, pages[index]) < 0.985:
+            if index not in broken and len(raw_words[index]) + len(raw_numbers[index]) >= minimum_words and recall(index, pages[index]) < 0.985:
                 weak.append(index)
         if weak:
             try:
