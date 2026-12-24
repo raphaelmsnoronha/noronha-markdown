@@ -13,7 +13,8 @@ import tempfile
 import threading
 import time
 import unicodedata
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 import fitz
@@ -190,6 +191,73 @@ def _repair_legacy_tables(text: str) -> str:
 _TEXT_BLOCK = 10  # páginas digitais por chamada do extrator (para mostrar o andamento)
 
 
+_PARALLEL_PAGES = 60  # abaixo disso, abrir processos custa mais do que ler em fila
+_TEXT_PROCESSES = 6  # cada processo abre o PDF inteiro: limita a memória
+
+
+_STALL_SECONDS = 180  # sem nenhum bloco pronto nesse tempo, os processos travaram
+
+
+def _extract_block(document: fitz.Document, page_numbers: list[int], layout: bool) -> dict[int, str]:
+    import pymupdf4llm
+
+    if hasattr(pymupdf4llm, "use_layout"):
+        pymupdf4llm.use_layout(layout)
+    options = {"use_ocr": False} if layout else {}
+    # ignore_images: o programa só gera texto, e PDFs de processo referenciam centenas de
+    # imagens repetidas em cada página (sem isso, ~13 s por página em vez de ~0,8 s).
+    chunks = pymupdf4llm.to_markdown(document, pages=page_numbers, page_chunks=True,
+                                     show_progress=False, ignore_images=True, **options)
+    if len(chunks) != len(page_numbers):
+        raise RuntimeError("O extrator retornou um número de páginas diferente do solicitado.")
+    texts = [chunk.get("text", "").strip() for chunk in chunks]
+    if not layout:
+        texts = [_repair_legacy_tables(text) for text in texts]
+    return dict(zip(page_numbers, texts))
+
+
+_worker_document: fitz.Document | None = None  # só existe dentro dos processos de leitura
+
+
+def _open_in_worker(path: str) -> None:
+    global _worker_document
+    _worker_document = fitz.open(path)
+
+
+def _block_in_worker(page_numbers: list[int], layout: bool) -> dict[int, str]:
+    return _extract_block(_worker_document, page_numbers, layout)
+
+
+def _parallel_blocks(
+    path: str, blocks: list[list[int]], layout: bool, workers: int, total: int,
+    cancel: threading.Event | None, progress: ProgressFn | None,
+) -> dict[int, str]:
+    """Os mesmos blocos da leitura em fila (o resultado não muda), em vários processos."""
+    pages: dict[int, str] = {}
+    pool = ProcessPoolExecutor(max_workers=workers, initializer=_open_in_worker, initargs=(path,))
+    finished = False
+    try:
+        pending = {pool.submit(_block_in_worker, block, layout) for block in blocks}
+        last = time.monotonic()
+        while pending:
+            done, pending = wait(pending, timeout=0.2, return_when=FIRST_COMPLETED)
+            check_cancel(cancel)
+            if done:
+                last = time.monotonic()
+            elif time.monotonic() - last > _STALL_SECONDS:
+                raise BrokenProcessPool("Os processos de leitura pararam de responder.")
+            for future in done:
+                pages.update(future.result())
+                report(progress, f"Texto: página {len(pages)} de {total}")
+        finished = True
+        return pages
+    finally:
+        if not finished:  # cancelado ou com erro: não espera o bloco em andamento
+            for process in list((getattr(pool, "_processes", None) or {}).values()):
+                process.terminate()
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
 def _markdown_pages(
     document: fitz.Document, config: AppConfig, indexes: list[int], warnings: list[str],
     cancel: threading.Event | None = None, progress: ProgressFn | None = None,
@@ -199,28 +267,26 @@ def _markdown_pages(
     import pymupdf4llm
 
     def to_markdown(page_numbers: list[int], layout: bool) -> dict[int, str]:
-        if hasattr(pymupdf4llm, "use_layout"):
-            pymupdf4llm.use_layout(layout)
-        options = {"use_ocr": False} if layout else {}
-        # ignore_images: o programa só gera texto, e PDFs de processo referenciam centenas de
-        # imagens repetidas em cada página (sem isso, ~13 s por página em vez de ~0,8 s).
-        chunks = pymupdf4llm.to_markdown(document, pages=page_numbers, page_chunks=True,
-                                         show_progress=False, ignore_images=True, **options)
-        if len(chunks) != len(page_numbers):
-            raise RuntimeError("O extrator retornou um número de páginas diferente do solicitado.")
-        texts = [chunk.get("text", "").strip() for chunk in chunks]
-        if not layout:
-            texts = [_repair_legacy_tables(text) for text in texts]
-        return dict(zip(page_numbers, texts))
+        return _extract_block(document, page_numbers, layout)
 
     previous_layout = getattr(pymupdf4llm, "_use_layout", False)
     layout = previous_layout and config.pdf_layout != "off"
     try:
         try:
             pages = {}
-            for start in range(0, len(indexes), _TEXT_BLOCK):
+            blocks = [indexes[start:start + _TEXT_BLOCK] for start in range(0, len(indexes), _TEXT_BLOCK)]
+            workers = min(_workers(config), _TEXT_PROCESSES, len(blocks))
+            if len(indexes) >= _PARALLEL_PAGES and workers > 1 and Path(document.name).is_file():
+                try:
+                    pages = _parallel_blocks(document.name, blocks, layout, workers, len(indexes), cancel, progress)
+                except (BrokenProcessPool, OSError):
+                    logger.warning("Leitura em paralelo falhou; lendo uma página de cada vez.", exc_info=True)
+                    pages = {}
+            for block in blocks:
+                if block[0] in pages:
+                    continue
                 check_cancel(cancel)
-                pages.update(to_markdown(indexes[start:start + _TEXT_BLOCK], layout))
+                pages.update(to_markdown(block, layout))
                 report(progress, f"Texto: página {len(pages)} de {len(indexes)}")
         except (RuntimeError, ValueError, TypeError, IndexError, KeyError, ImportError, OSError):
             logger.warning("Falha ao extrair Markdown do PDF; tentando recuperar o texto.", exc_info=True)
