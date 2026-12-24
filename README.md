@@ -208,6 +208,15 @@ Para remover:
 - **Números do OCR:** CPF, CNPJ e Renavam com dígito inválido, chassi estranho e números lidos com pouca confiança ganham `[conferir]`, sem que o número seja alterado.
 - **OCR:** corrige a perda de letras na margem esquerda e ficou mais rápido, embora páginas digitalizadas de lado tenham ficado mais lentas.
 
+## Versão 3.3 (24/12/2026)
+
+- **Digitalizações ruins:** página granulada, que antes não gerava texto, agora é filtrada e lida; página torta é endireitada até 10°.
+- **PDFs com letras quebradas:** quando o extrator troca letras por símbolos ilegíveis, vale o texto simples da página.
+- **Windows:** o botão direito abre a janela já convertendo, com o progresso à vista.
+- **Arquivos:** um `.md` de entrada nunca é sobrescrito, nomes que só mudam em maiúsculas ou acentos não se apagam, e a gravação funciona em pendrive exFAT e pasta de rede.
+- **Formatos:** texto em UTF-16, datas e erros de `.xls` antigos, aviso de Office com senha e de imagem não lida em página digital.
+- **macOS:** atalhos, menu, tema, colagem de arquivos do Finder e abertura de documentos pelo Finder.
+
 ## MacBook (Apple Silicon)
 
 Baixe o `NoronhaMarkdown-mac.zip` na [página de versões](https://github.com/raphaelmsnoronha/noronha-markdown/releases/latest), descompacte e arraste o `NoronhaMarkdown.app` para Aplicativos.
